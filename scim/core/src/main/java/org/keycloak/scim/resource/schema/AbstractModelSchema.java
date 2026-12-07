@@ -38,7 +38,7 @@ import static org.keycloak.utils.StringUtil.isBlank;
 public abstract class AbstractModelSchema<M extends Model, R extends ResourceTypeRepresentation> implements ModelSchema<M, R> {
 
     enum Operation {
-        SET, ADD, REMOVE
+        SET, ADD, REMOVE, REPLACE
     }
 
     private final String id;
@@ -129,6 +129,54 @@ public abstract class AbstractModelSchema<M extends Model, R extends ResourceTyp
 
             setValue(model, attribute, values, REMOVE);
         }
+    }
+
+    @Override
+    public void replace(R resource, M model, String rawPath, JsonNode value) {
+        Objects.requireNonNull(model, "model cannot be null");
+        Objects.requireNonNull(value, "value cannot be null");
+
+        Path path = new Path(this, rawPath);
+        Map<Attribute<M, R>, JsonNode> resolved = resolveAttributes(path.getPath(), value);
+
+        if (resolved.keySet().stream().noneMatch(attribute -> isDirectCollectionReplace(rawPath, path, attribute))) {
+            // filtered paths, and attributes without a replacer, keep remove-then-add
+            if (rawPath != null) {
+                remove(resource, model, rawPath);
+            }
+            add(model, rawPath, value);
+            return;
+        }
+
+        for (Entry<Attribute<M, R>, JsonNode> entry : resolved.entrySet()) {
+            Attribute<M, R> attribute = entry.getKey();
+
+            if (isDirectCollectionReplace(rawPath, path, attribute)) {
+                // an unfiltered path has no current values for remove-then-add to delete
+                setValue(model, attribute, entry.getValue(), Operation.REPLACE);
+            } else if (rawPath != null) {
+                setValue(model, attribute, path.getValue(attribute), Operation.REMOVE);
+                setValue(model, attribute, entry.getValue(), Operation.ADD);
+            } else {
+                setValue(model, attribute, entry.getValue(), Operation.ADD);
+            }
+        }
+    }
+
+    /**
+     * Unfiltered replace of the attribute itself, or of that attribute inside a pathless value, when a replacer is defined.
+     * Sub-attribute paths and filtered paths stay on remove-then-add.
+     */
+    private boolean isDirectCollectionReplace(String rawPath, Path path, Attribute<M, R> attribute) {
+        if (!attribute.hasModelReplacer() || path.hasFilter()) {
+            return false;
+        }
+
+        if (rawPath == null) {
+            return true;
+        }
+
+        return attribute.getName().equalsIgnoreCase(path.getPath());
     }
 
     @Override
@@ -415,6 +463,7 @@ public abstract class AbstractModelSchema<M extends Model, R extends ResourceTyp
             case SET -> attribute.set(model, jsonValue);
             case ADD -> attribute.add(model, jsonValue);
             case REMOVE -> attribute.remove(model, jsonValue);
+            case REPLACE -> attribute.replace(model, jsonValue);
             default -> throw new ModelException("Invalid operation: " + operation);
         }
     }

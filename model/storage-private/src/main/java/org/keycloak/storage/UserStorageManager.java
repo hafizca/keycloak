@@ -623,6 +623,48 @@ public class UserStorageManager extends AbstractStorageManager<UserStorageProvid
     }
 
     @Override
+    public Stream<String> getGroupMemberIdsStream(RealmModel realm, GroupModel group) {
+        // Same provider set as getGroupMembersStream: local storage, external user storage, and (unless fine-grained
+        // admin permissions are being partially evaluated) federated membership ids. Federated storage already returns
+        // ids, so those members are not resolved to UserModel.
+        boolean partialEvaluation = AdminPermissionsSchema.SCHEMA.isPartialEvaluationActive(session, AdminPermissionsSchema.USERS);
+        Stream<UserQueryMethodsProvider> externalProviders = getEnabledStorageProviders(realm, UserQueryMethodsProvider.class);
+
+        if (partialEvaluation) {
+            externalProviders = externalProviders.filter(PartialEvaluationStorageProvider.class::isInstance);
+        }
+
+        Stream<String> ids = Stream.concat(localStorage().getGroupMemberIdsStream(realm, group),
+                externalProviders.flatMap(provider -> groupMemberIds(provider, realm, group)));
+
+        if (!partialEvaluation && getFederatedStorage() != null) {
+            ids = Stream.concat(ids, getFederatedStorage().getMembershipStream(realm, group, null, null));
+        }
+
+        return ids;
+    }
+
+    /**
+     * External user storage may be unreachable. Local and federated storage share the realm database, so their
+     * failures propagate; see {@link #queryWithGracefulDegradation}.
+     */
+    private static Stream<String> groupMemberIds(UserQueryMethodsProvider provider, RealmModel realm, GroupModel group) {
+        if (!(provider instanceof UserStorageProvider)) {
+            return provider.getGroupMemberIdsStream(realm, group);
+        }
+
+        try {
+            return provider.getGroupMemberIdsStream(realm, group);
+        } catch (Exception e) {
+            logger.warnf(e, "User storage provider %s failed during group member id query. " +
+                    "Continuing with other providers for graceful degradation. " +
+                    "This may indicate an issue with external user store connectivity (e.g., LDAP server down).",
+                    provider.getClass().getSimpleName());
+            return Stream.empty();
+        }
+    }
+
+    @Override
     public Stream<UserModel> getGroupMembersStream(final RealmModel realm, final GroupModel group, final String search,
                                                    final Boolean exact, final Integer firstResult, final Integer maxResults) {
         Stream<UserModel> results = query((provider, firstResultInQuery, maxResultsInQuery) -> {

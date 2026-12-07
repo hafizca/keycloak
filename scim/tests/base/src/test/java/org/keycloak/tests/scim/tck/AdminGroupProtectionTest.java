@@ -230,6 +230,30 @@ public class AdminGroupProtectionTest {
     }
 
     @Test
+    public void testCannotReplaceUserGroupsWithAdminGroup() {
+        String userId = getUserId(REGULAR_USER);
+        String adminGroupId = getGroupId(ADMIN_GROUP);
+        String regularGroupId = getGroupId(REGULAR_GROUP);
+        realm.admin().users().get(userId).joinGroup(regularGroupId);
+
+        try {
+            client.users().patch(userId, PatchRequest.create()
+                    .replace("groups", "[{\"value\":\"" + adminGroupId + "\"}]")
+                    .build());
+            fail("Should not be able to replace user groups with an admin group via user PATCH");
+        } catch (ScimClientException sce) {
+            assertEquals(403, sce.getError().getStatusInt());
+            List<String> groups = Optional.ofNullable(realm.admin().users().get(userId).groups()).orElse(List.of()).stream()
+                    .map(GroupRepresentation::getId)
+                    .toList();
+            assertTrue(groups.contains(regularGroupId), "Regular group membership must stay when replace is denied");
+            assertFalse(groups.contains(adminGroupId), "Admin group must not be joined when replace is denied");
+        } finally {
+            realm.admin().users().get(userId).leaveGroup(regularGroupId);
+        }
+    }
+
+    @Test
     public void testCannotRemoveUserFromAdminGroupViaUserPatch() {
         String userId = getUserId(REGULAR_USER);
         String adminGroupId = getGroupId(ADMIN_GROUP);
@@ -261,6 +285,26 @@ public class AdminGroupProtectionTest {
         } catch (ScimClientException sce) {
             assertEquals(403, sce.getError().getStatusInt());
         }
+    }
+
+    @Test
+    public void testCannotReplaceMembersOnAdminGroup() {
+        String userId = getUserId(REGULAR_USER);
+        String adminGroupId = getGroupId(ADMIN_GROUP);
+
+        try {
+            client.groups().patch(adminGroupId, PatchRequest.create()
+                    .replace("members", "[{\"value\":\"" + userId + "\"}]")
+                    .build());
+            fail("Should not be able to replace members on an admin group via group PATCH");
+        } catch (ScimClientException sce) {
+            assertEquals(403, sce.getError().getStatusInt());
+        }
+
+        List<String> groups = Optional.ofNullable(realm.admin().users().get(userId).groups()).orElse(List.of()).stream()
+                .map(GroupRepresentation::getId)
+                .toList();
+        assertFalse(groups.contains(adminGroupId), "User must not become a member of the admin group");
     }
 
     @Test

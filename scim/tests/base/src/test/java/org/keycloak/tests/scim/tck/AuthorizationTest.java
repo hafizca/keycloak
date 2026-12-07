@@ -629,6 +629,13 @@ public class AuthorizationTest extends AbstractScimTest {
                 .add("groups", group.getId())
                 .build()));
 
+        // unfiltered replace is the same permission, including when the target matches the current groups
+        assertAccessDenied(() -> noAccessClient.users().patch(managedUser.getId(), PatchRequest.create()
+                .replace("groups", "[{\"value\":\"" + group.getId() + "\"}]")
+                .build()));
+        User unchanged = noAccessClient.users().get(managedUser.getId(), List.of("groups"));
+        assertTrue(unchanged.getGroups() == null || unchanged.getGroups().isEmpty());
+
         // Verify the client CANNOT set group membership via PUT
         user = noAccessClient.users().get(managedUser.getId());
         user.addGroup(group.getId());
@@ -646,6 +653,13 @@ public class AuthorizationTest extends AbstractScimTest {
         assertAccessDenied(() -> noAccessClient.groups().patch(group.getId(), PatchRequest.create()
                 .add("members", managedUser.getId())
                 .build()));
+
+        // PATCH replace of the whole member list is denied the same way and changes nothing
+        assertAccessDenied(() -> noAccessClient.groups().patch(group.getId(), PatchRequest.create()
+                .replace("members", "[{\"value\":\"" + managedUser.getId() + "\"}]")
+                .build()));
+        List<GroupRepresentation> groups = managedUser.admin().groups();
+        assertTrue(groups == null || groups.stream().noneMatch(g -> group.getId().equals(g.getId())));
     }
 
     @Test
@@ -725,6 +739,13 @@ public class AuthorizationTest extends AbstractScimTest {
         assertAccessDenied(() -> noAccessClient.groups().patch(group.getId(), PatchRequest.create()
                 .add("members", managedUser.getId())
                 .build()));
+
+        // a no-op replace still requires manage-membership, even when the caller can manage the group itself
+        managedUser.admin().joinGroup(group.getId());
+        assertAccessDenied(() -> noAccessClient.groups().patch(group.getId(), PatchRequest.create()
+                .replace("members", "[{\"value\":\"" + managedUser.getId() + "\"}]")
+                .build()));
+        assertTrue(managedUser.admin().groups().stream().anyMatch(g -> group.getId().equals(g.getId())));
     }
 
     @Test
@@ -852,6 +873,17 @@ public class AuthorizationTest extends AbstractScimTest {
         Group fetched = noAccessClient.groups().get(group.getId(), List.of("members"));
         assertNotNull(fetched.getMembers());
         assertEquals(1, fetched.getMembers().size());
+
+        // unfiltered replace must see the current member through the id query and remove them
+        noAccessClient.groups().patch(group.getId(), PatchRequest.create()
+                .replace("members", "[]")
+                .build());
+        fetched = noAccessClient.groups().get(group.getId(), List.of("members"));
+        assertTrue(fetched.getMembers() == null || fetched.getMembers().isEmpty());
+
+        noAccessClient.groups().patch(group.getId(), PatchRequest.create()
+                .add("members", managedUser.getId())
+                .build());
 
         // PATCH remove member should succeed with all required FGAP scopes
         noAccessClient.groups().patch(group.getId(), PatchRequest.create()
